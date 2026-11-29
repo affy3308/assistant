@@ -43,9 +43,9 @@ def to_mp3(src: str) -> str:
 
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...)):
+def transcribe(file: UploadFile = File(...)):
     with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as tmp:
-        tmp.write(await file.read())
+        tmp.write(file.file.read())
         path = tmp.name
     try:
         mp3 = to_mp3(path)
@@ -76,22 +76,28 @@ async def transcribe(file: UploadFile = File(...)):
     if op.get("error"):
         raise HTTPException(500, f"STT error: {op['error']}")
 
-    # Поллинг до закрытия сессии
+    # Поллинг операции до done=true, затем забираем результаты (JSONL, обёртка "result")
     deadline = time.time() + POLL_TIMEOUT_SEC
-    events = []
     while time.time() < deadline:
         time.sleep(5)
-        g = requests.get(f"{STT_URL}/getRecognition",
-                         params={"operationId": op_id},
+        o = requests.get(f"https://operation.api.cloud.yandex.net/operations/{op_id}",
                          headers=yc_headers(), timeout=60)
-        g.raise_for_status()
-        events = g.json() if isinstance(g.json(), list) else [g.json()]
-        if any(e.get("statusCode", {}).get("codeType") == "CLOSED" for e in events):
+        o.raise_for_status()
+        op_status = o.json()
+        if op_status.get("done"):
+            if op_status.get("error"):
+                raise HTTPException(500, f"STT error: {op_status['error']}")
             break
-        if any(e.get("statusCode", {}).get("codeType") == "ERROR" for e in events):
-            raise HTTPException(500, "STT session error")
     else:
         raise HTTPException(504, "STT timeout")
+
+    g = requests.get(f"{STT_URL}/getRecognition",
+                     params={"operationId": op_id},
+                     headers=yc_headers(), timeout=120)
+    g.raise_for_status()
+    import json as _json
+    events = [_json.loads(line).get("result", {})
+              for line in g.text.splitlines() if line.strip()]
 
     # Финальные фразы + нормализованный текст (если есть)
     finals, refinements = [], {}
@@ -293,9 +299,9 @@ def llm_json(prompt: str) -> dict:
 
 
 @app.post("/command")
-async def voice_command(file: UploadFile = File(...)):
+def voice_command(file: UploadFile = File(...)):
     with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as tmp:
-        tmp.write(await file.read())
+        tmp.write(file.file.read())
         path = tmp.name
     ogg = path + ".ogg"
     try:
