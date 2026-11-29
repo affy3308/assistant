@@ -1,6 +1,6 @@
 # Контекст проекта (обновляется раз в сутки при изменениях)
 
-> Последнее обновление: 2026-11-29 (v6 — отчёт в Google Документ)
+> Последнее обновление: 2026-11-29 (v7 — Google через OAuth личного аккаунта)
 > Назначение: файл для продолжения работы с любой машины. Новому чату сказать: «прочитай CONTEXT.md в репо affy3308/assistant и продолжи».
 
 ## Проект
@@ -9,8 +9,9 @@ Meeting Assistant — мобильное приложение для проек�
 ## Принятые решения
 - Приложение: **Flutter** (Android сейчас, iOS потом)
 - **Сервисы с оплатой из РФ**: Yandex SpeechKit v3 (распознавание + диаризация), YandexGPT (саммари и разбор команд), GitHub Issues (задачи)
-- Почта: **корпоративный Outlook** — SMTP smtp.office365.com:587 (STARTTLS). Попытка авторизации (zhelezno\kisluhin.va и варианты) отклонена сервером MS (535) — ждём ответ IT о сервере/порте/SMTP AUTH и полный email пользователя. Резерв: Яндекс Почта с Reply-To на корп. адрес
-- Голосовые команды: `/command` — STT sync (SpeechKit v1, ogg) → YandexGPT возвращает JSON-действие → исполнение: create_sheet (Google Sheets API, сервисный аккаунт), create_task (GitHub), send_email
+- Почта: **корпоративный Outlook** — SMTP smtp.office365.com:587 (STARTTLS). Если админ запретил SMTP AUTH — переходим на Microsoft Graph API (нужен IT-админ, app registration в Entra ID). Резерв: Яндекс Почта
+- Голосовые команды: `/command` — STT sync (SpeechKit v1, ogg) → YandexGPT возвращает JSON-действие → исполнение: create_sheet, create_task (GitHub), send_email
+- **Google: только OAuth личного аккаунта!** Сервисные аккаунты НЕ имеют квоты Диска ("Service Accounts do not have storage quota") — создавать файлы нельзя. Создание файлов идёт через **Drive API** (upload + convert в Google-формат), т.к. Docs/Sheets/Slides API в проекте отдают 403. Нужны в .env: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REFRESH_TOKEN`. OAuth-клиент типа Desktop, consent screen опубликовать в Production (иначе refresh token живёт 7 дней). Scopes: drive, documents, spreadsheets, presentations
 - SaluteSpeech (Сбер) НЕ подходит: с 15.07.2026 не подключает новых клиентов
 - Live-режим — следующий этап после MVP
 
@@ -20,25 +21,21 @@ Meeting Assistant — мобильное приложение для проек�
 - На сервере установлен ffmpeg (конвертация m4a→mp3/ogg)
 - Код: https://github.com/affy3308/assistant (main)
 
-## Формат отчёта (требование пользователя)
-**Дата и время** / **О чём говорили** (2-4 предложения) / **Договорились** (по пунктам, с ответственными и сроками). Реализовано в SUMMARY_PROMPT, дата приходит с телефона (recorded_at). Протестировано.
-Аудио удаляется: с сервера — сразу после распознавания, с телефона — после успешной обработки.
-Отчёт как Google Документ (костыль до настройки почты): эндпоинт /report → create_google_doc (Docs API + шаринг на GOOGLE_OWNER_EMAIL). В приложении кнопка «Документ». Требует GOOGLE_SA_JSON.
-
 ## Статус
-- [x] Backend: /transcribe, /summarize (новый формат), /email (465+587), /tasks/github, /command, **/report (Google Doc)**
-- [x] Flutter: запись + голосовая команда + кнопка «Документ» + автоудаление записи
+- [x] Backend: /transcribe, /summarize, /email (SSL 465 + STARTTLS 587), /tasks/github, **/command** (голосовые команды), /report, /slides
+- [x] Flutter: запись встречи + жёлтая кнопка голосовой команды + кнопка «Документ»
 - [x] Код в GitHub
-- [x] Yandex Cloud ГОТОВО: YC_API_KEY и YC_FOLDER_ID вписаны, YandexGPT и SpeechKit протестированы (диаризация работает, спикеры в channelTag)
-- [x] Фиксы: getRecognition = JSONL с обёрткой "result"; поллинг через operation.api; хендлеры sync def
-- [ ] **Ждём от пользователя:**
-  1. Outlook: ответ IT (SMTP-сервер/порт, разрешён ли SMTP AUTH, полный логин) + полный корп. email
-  2. Google: JSON-ключ сервисного аккаунта + Gmail пользователя (нужен для /report и голосовых таблиц — включить Sheets API, Drive API, **Docs API**)
-  3. (опц.) GITHUB_TOKEN
-- [ ] Тест на живой речи + голосовая команда end-to-end + тест /report с ключом
-- [ ] Сборка APK, смена пароля root, пересоздание YC API-ключа (засветился в чате)
+- [x] Код с Google-OAuth задеплоен на сервер (main.py обновлён, сервис перезапущен)
+- [ ] **Ждём ключи от пользователя:**
+  1. ~~Yandex Cloud~~ — ГОТОВО: YC_API_KEY и YC_FOLDER_ID вписаны, YandexGPT и SpeechKit протестированы (200 OK, диаризация работает)
+  2. Outlook: логин/пароль корп. почты (если SMTP AUTH разрешён) — проверить у IT; иначе Graph API
+  3. Google: OAuth client ID (Desktop) в console.cloud.google.com → Credentials; consent screen External + Publish. Затем получить refresh token (URL авторизации со scopes) → вписать GOOGLE_CLIENT_ID/SECRET/REFRESH_TOKEN в .env на сервере
+  4. (опц.) GITHUB_TOKEN
+- [x] Тест транскрибации: контур работает, спикеры приходят в channelTag. Фиксы: getRecognition = JSONL с обёрткой "result"; поллинг через operation.api.cloud.yandex.net (done=true); хендлеры sync def (async блокировал event loop)
+- [ ] Тест голосовой команды end-to-end
+- [ ] Сборка APK, смена пароля root
 
-## Roadmap
-- Live-режим (потоковый ASR чанками)
-- Имена спикеров (маппинг тегов → имена)
-- Microsoft Graph API для почты при блокировке SMTP AUTH
+## Формат отчёта (требование пользователя)
+**Дата и время** / **О чём говорили** (2-4 предложения) / **Договорились** (по пунктам, с ответственными и сроками). Реализовано в SUMMARY_PROMPT, дата приходит с телефона (recorded_at).
+Аудио удаляется: с сервера — сразу после распознавания, с телефона — после успешной обработки.
+Отчёт как Google Документ (костыль до настройки почты): эндпоинт /report → create_google_doc (Drive API multipart upload с конвертацией в Google Doc). Аналогично /slides и create_sheet — всё через Drive. В приложении кнопка «Документ». Требует OAuth-ключи (см. выше). Код с OAuth задеплоен на сервер, ждёт ключи.
