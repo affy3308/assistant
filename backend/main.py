@@ -227,6 +227,7 @@ def _google_token() -> str:
     creds = service_account.Credentials.from_service_account_info(
         _json.loads(GOOGLE_SA_JSON),
         scopes=["https://www.googleapis.com/auth/spreadsheets",
+                "https://www.googleapis.com/auth/documents",
                 "https://www.googleapis.com/auth/drive"],
     )
     creds.refresh(gar.Request())
@@ -351,3 +352,39 @@ def voice_command(file: UploadFile = File(...)):
     except Exception as e:
         result = f"Ошибка выполнения: {e}"
     return {"heard": text, "action": action, "result": result}
+
+
+def create_google_doc(title: str, text: str) -> str:
+    token = _google_token()
+    h = {"Authorization": f"Bearer {token}"}
+    r = requests.post("https://docs.googleapis.com/v1/documents",
+                      headers=h, json={"title": title}, timeout=30)
+    r.raise_for_status()
+    doc = r.json()
+    did = doc["documentId"]
+    requests.post(
+        f"https://docs.googleapis.com/v1/documents/{did}:batchUpdate",
+        headers=h,
+        json={"requests": [{"insertText": {"location": {"index": 1},
+                                           "text": text}}]},
+        timeout=30).raise_for_status()
+    if GOOGLE_OWNER_EMAIL:
+        requests.post(
+            f"https://www.googleapis.com/drive/v3/files/{did}/permissions",
+            headers=h,
+            json={"type": "user", "role": "writer",
+                  "emailAddress": GOOGLE_OWNER_EMAIL},
+            timeout=30)
+    return f"https://docs.google.com/document/d/{did}"
+
+
+class ReportReq(BaseModel):
+    title: str
+    body: str
+
+
+@app.post("/report")
+def make_report(req: ReportReq):
+    if not GOOGLE_SA_JSON:
+        raise HTTPException(400, "Google не настроен (нет GOOGLE_SA_JSON)")
+    return {"url": create_google_doc(req.title, req.body)}
