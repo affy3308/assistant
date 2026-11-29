@@ -1,6 +1,6 @@
 # Контекст проекта (обновляется раз в сутки при изменениях)
 
-> Последнее обновление: 2026-11-29 (v4 — Yandex Cloud подключён и протестирован)
+> Последнее обновление: 2026-11-29 (v5 — новый формат отчёта + автоудаление аудио)
 > Назначение: файл для продолжения работы с любой машины. Новому чату сказать: «прочитай CONTEXT.md в репо affy3308/assistant и продолжи».
 
 ## Проект
@@ -9,7 +9,7 @@ Meeting Assistant — мобильное приложение для проек�
 ## Принятые решения
 - Приложение: **Flutter** (Android сейчас, iOS потом)
 - **Сервисы с оплатой из РФ**: Yandex SpeechKit v3 (распознавание + диаризация), YandexGPT (саммари и разбор команд), GitHub Issues (задачи)
-- Почта: **корпоративный Outlook** — SMTP smtp.office365.com:587 (STARTTLS). Если админ запретил SMTP AUTH — переходим на Microsoft Graph API (нужен IT-админ, app registration в Entra ID). Резерв: Яндекс Почта
+- Почта: **корпоративный Outlook** — SMTP smtp.office365.com:587 (STARTTLS). Попытка авторизации (zhelezno\kisluhin.va и варианты) отклонена сервером MS (535) — ждём ответ IT о сервере/порте/SMTP AUTH и полный email пользователя. Резерв: Яндекс Почта с Reply-To на корп. адрес
 - Голосовые команды: `/command` — STT sync (SpeechKit v1, ogg) → YandexGPT возвращает JSON-действие → исполнение: create_sheet (Google Sheets API, сервисный аккаунт), create_task (GitHub), send_email
 - SaluteSpeech (Сбер) НЕ подходит: с 15.07.2026 не подключает новых клиентов
 - Live-режим — следующий этап после MVP
@@ -20,17 +20,21 @@ Meeting Assistant — мобильное приложение для проек�
 - На сервере установлен ffmpeg (конвертация m4a→mp3/ogg)
 - Код: https://github.com/affy3308/assistant (main)
 
+## Формат отчёта (требование пользователя)
+**Дата и время** / **О чём говорили** (2-4 предложения) / **Договорились** (по пунктам, с ответственными и сроками). Реализовано в SUMMARY_PROMPT, дата приходит с телефона (recorded_at). Протестировано.
+Аудио удаляется: с сервера — сразу после распознавания, с телефона — после успешной обработки.
+
 ## Статус
-- [x] Backend: /transcribe, /summarize, /email (SSL 465 + STARTTLS 587), /tasks/github, /command
-- [x] Flutter: запись встречи + жёлтая кнопка голосовой команды
+- [x] Backend: /transcribe, /summarize (новый формат отчёта), /email (SSL 465 + STARTTLS 587), /tasks/github, /command
+- [x] Flutter: запись встречи + жёлтая кнопка голосовой команды + автоудаление записи после обработки
 - [x] Код в GitHub
-- [x] **Yandex Cloud ГОТОВО**: YC_API_KEY и YC_FOLDER_ID вписаны в .env на сервере, YandexGPT и SpeechKit протестированы (200 OK, диаризация работает, спикеры приходят в channelTag)
-- [x] Фиксы после теста: getRecognition = JSONL с обёрткой "result"; поллинг через operation.api.cloud.yandex.net (done=true); хендлеры sync def (async блокировал event loop)
+- [x] Yandex Cloud ГОТОВО: YC_API_KEY и YC_FOLDER_ID вписаны, YandexGPT и SpeechKit протестированы (диаризация работает, спикеры в channelTag)
+- [x] Фиксы: getRecognition = JSONL с обёрткой "result"; поллинг через operation.api; хендлеры sync def
 - [ ] **Ждём от пользователя:**
-  1. Outlook: логин/пароль корп. почты (если SMTP AUTH разрешён — проверить у IT); иначе Graph API
-  2. Google: console.cloud.google.com → проект → включить Sheets API + Drive API → сервисный аккаунт → JSON-ключ → `GOOGLE_SA_JSON` + `GOOGLE_OWNER_EMAIL`
+  1. Outlook: ответ IT (SMTP-сервер/порт, разрешён ли SMTP AUTH, полный логин) + полный корп. email
+  2. Google: JSON-ключ сервисного аккаунта + Gmail пользователя
   3. (опц.) GITHUB_TOKEN
-- [ ] Тест на реальной живой речи (не тоне) + тест голосовой команды end-to-end
+- [ ] Тест на живой речи + голосовая команда end-to-end
 - [ ] Сборка APK, смена пароля root, пересоздание YC API-ключа (засветился в чате)
 
 ## Roadmap
