@@ -124,16 +124,18 @@ def transcribe(file: UploadFile = File(...)):
     return {"language": "ru-RU", "segments": finals}
 
 
-SUMMARY_PROMPT = """Ты — ассистент проект-менеджера. По транскрипту встречи (со спикерами) выдай:
-1. Саммари (3-7 предложений).
-2. Принятые решения (список).
-3. Action items: задача — ответственный — дедлайн (если названы).
-4. Открытые вопросы.
-Пиши по-русски, кратко и по делу."""
+SUMMARY_PROMPT = """Ты — ассистент проект-менеджера. Составь отчёт о встрече по транскрипту (со спикерами) СТРОГО в такой структуре:
+
+**Дата и время:** {date}
+**О чём говорили:** 2-4 предложения в общих чертах.
+**Договорились:** по пунктам — каждая конкретная договорённость (если названы ответственный и срок — указать). Если договорённостей не было — напиши «Не зафиксировано».
+
+Пиши по-русски, кратко и по делу. Ничего не выдумывай."""
 
 
 class SummarizeReq(BaseModel):
     transcript: str
+    recorded_at: str | None = None  # "2026-11-29 14:30" — с телефона
 
 
 @app.post("/summarize")
@@ -146,7 +148,8 @@ def summarize(req: SummarizeReq):
             "completionOptions": {"stream": False, "temperature": 0.3,
                                   "maxTokens": 4000},
             "messages": [
-                {"role": "system", "text": SUMMARY_PROMPT},
+                {"role": "system", "text": SUMMARY_PROMPT.format(
+                    date=req.recorded_at or time.strftime("%Y-%m-%d %H:%M"))},
                 {"role": "user", "text": req.transcript},
             ],
         },

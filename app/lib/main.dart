@@ -42,6 +42,7 @@ class _MeetingPageState extends State<MeetingPage> {
   bool _busy = false;
   String _status = 'Готов к записи';
   String? _audioPath;
+  String? _recordedAt;
   List<Segment> _segments = [];
   String _summary = '';
 
@@ -69,6 +70,7 @@ class _MeetingPageState extends State<MeetingPage> {
       _recording = true;
       _segments = [];
       _summary = '';
+      _recordedAt = DateTime.now().toString().substring(0, 16);
       _status = 'Идёт запись…';
     });
   }
@@ -133,6 +135,7 @@ class _MeetingPageState extends State<MeetingPage> {
         ];
         _status = 'Транскрипт готов';
       });
+      File(_audioPath!).delete(); // запись удаляем, чтобы не занимала место
     } catch (e) {
       setState(() => _status = 'Ошибка транскрибации: $e');
     } finally {
@@ -146,7 +149,8 @@ class _MeetingPageState extends State<MeetingPage> {
       _status = 'Генерирую саммари…';
     });
     try {
-      final r = await _dio.post('/summarize', data: {'transcript': _transcript});
+      final r = await _dio.post('/summarize',
+          data: {'transcript': _transcript, 'recorded_at': _recordedAt});
       setState(() {
         _summary = r.data['summary'];
         _status = 'Саммари готово';
