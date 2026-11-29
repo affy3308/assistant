@@ -1,6 +1,6 @@
 # Контекст проекта (обновляется раз в сутки при изменениях)
 
-> Последнее обновление: 2026-11-29 (v3 — корпоративный Outlook + голосовые команды)
+> Последнее обновление: 2026-11-29 (v4 — Yandex Cloud подключён и протестирован)
 > Назначение: файл для продолжения работы с любой машины. Новому чату сказать: «прочитай CONTEXT.md в репо affy3308/assistant и продолжи».
 
 ## Проект
@@ -21,17 +21,17 @@ Meeting Assistant — мобильное приложение для проек�
 - Код: https://github.com/affy3308/assistant (main)
 
 ## Статус
-- [x] Backend: /transcribe, /summarize, /email (SSL 465 + STARTTLS 587), /tasks/github, **/command** (голосовые команды)
+- [x] Backend: /transcribe, /summarize, /email (SSL 465 + STARTTLS 587), /tasks/github, /command
 - [x] Flutter: запись встречи + жёлтая кнопка голосовой команды
 - [x] Код в GitHub
-- [ ] **Ждём ключи от пользователя:**
-  1. Yandex Cloud: платёжный аккаунт (карта РФ) → сервисный аккаунт (роли ai.speechkit.user, ai.languageModels.user) → `YC_API_KEY`, `YC_FOLDER_ID`
-  2. Outlook: логин/пароль корп. почты (если SMTP AUTH разрешён) — проверить у IT; иначе Graph API
-  3. Google: console.cloud.google.com → проект → включить Sheets API + Drive API → сервисный аккаунт → JSON-ключ → `GOOGLE_SA_JSON` + `GOOGLE_OWNER_EMAIL`
-  4. (опц.) GITHUB_TOKEN
-- [ ] Тест транскрибации (проверить маппинг спикеров через channelTag)
-- [ ] Тест голосовой команды end-to-end
-- [ ] Сборка APK, смена пароля root
+- [x] **Yandex Cloud ГОТОВО**: YC_API_KEY и YC_FOLDER_ID вписаны в .env на сервере, YandexGPT и SpeechKit протестированы (200 OK, диаризация работает, спикеры приходят в channelTag)
+- [x] Фиксы после теста: getRecognition = JSONL с обёрткой "result"; поллинг через operation.api.cloud.yandex.net (done=true); хендлеры sync def (async блокировал event loop)
+- [ ] **Ждём от пользователя:**
+  1. Outlook: логин/пароль корп. почты (если SMTP AUTH разрешён — проверить у IT); иначе Graph API
+  2. Google: console.cloud.google.com → проект → включить Sheets API + Drive API → сервисный аккаунт → JSON-ключ → `GOOGLE_SA_JSON` + `GOOGLE_OWNER_EMAIL`
+  3. (опц.) GITHUB_TOKEN
+- [ ] Тест на реальной живой речи (не тоне) + тест голосовой команды end-to-end
+- [ ] Сборка APK, смена пароля root, пересоздание YC API-ключа (засветился в чате)
 
 ## Roadmap
 - Live-режим (потоковый ASR чанками)
