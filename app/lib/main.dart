@@ -162,6 +162,24 @@ class _MeetingPageState extends State<MeetingPage> {
     }
   }
 
+  Future<void> _makeDoc() async {
+    setState(() {
+      _busy = true;
+      _status = 'Создаю Google Документ…';
+    });
+    try {
+      final r = await _dio.post('/report', data: {
+        'title': 'Отчёт о встрече ${_recordedAt ?? ''}',
+        'body': _summary,
+      });
+      setState(() => _status = 'Документ: ${r.data['url']}');
+    } catch (e) {
+      setState(() => _status = 'Ошибка создания документа: $e');
+    } finally {
+      setState(() => _busy = false);
+    }
+  }
+
   Future<void> _sendEmail() async {
     final toCtrl = TextEditingController();
     final subjCtrl = TextEditingController(
@@ -256,6 +274,14 @@ class _MeetingPageState extends State<MeetingPage> {
                   onPressed: (_busy || _summary.isEmpty) ? null : _sendEmail,
                   icon: const Icon(Icons.send),
                   label: const Text('Письмо'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: (_busy || _summary.isEmpty) ? null : _makeDoc,
+                  icon: const Icon(Icons.description),
+                  label: const Text('Документ'),
                 ),
               ),
             ]),
