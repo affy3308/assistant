@@ -1,0 +1,17 @@
+name: meeting_assistant
+description: Запись встреч, транскрибация со спикерами, саммари, письма.
+publish_to: "none"
+version: 0.1.0
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  record: ^5.1.1
+  dio: ^5.7.0
+  path_provider: ^2.1.4
+
+flutter:
+  uses-material-design: true
