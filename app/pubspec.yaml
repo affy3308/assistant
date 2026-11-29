@@ -9,7 +9,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  record: ^5.1.1
+  record: ^7.2.0
   dio: ^5.7.0
   path_provider: ^2.1.4
 
