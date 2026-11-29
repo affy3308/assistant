@@ -156,17 +156,29 @@ class EmailReq(BaseModel):
     body: str
 
 
+def _smtp_send(msg: MIMEText, to: list[str]):
+    """SSL (465) или STARTTLS (587, корпоративный Outlook)."""
+    host = os.environ["SMTP_HOST"]
+    port = int(os.getenv("SMTP_PORT", "465"))
+    user, pwd = os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"]
+    if port == 587:
+        with smtplib.SMTP(host, port) as s:
+            s.starttls()
+            s.login(user, pwd)
+            s.sendmail(user, to, msg.as_string())
+    else:
+        with smtplib.SMTP_SSL(host, port) as s:
+            s.login(user, pwd)
+            s.sendmail(user, to, msg.as_string())
+
+
 @app.post("/email")
 def send_email(req: EmailReq):
     msg = MIMEText(req.body, "plain", "utf-8")
     msg["Subject"] = Header(req.subject, "utf-8")
     msg["From"] = os.environ["SMTP_USER"]
     msg["To"] = ", ".join(req.to)
-    with smtplib.SMTP_SSL(
-        os.environ["SMTP_HOST"], int(os.getenv("SMTP_PORT", "465"))
-    ) as s:
-        s.login(os.environ["SMTP_USER"], os.environ["SMTP_PASSWORD"])
-        s.sendmail(os.environ["SMTP_USER"], req.to, msg.as_string())
+    _smtp_send(msg, req.to)
     return {"ok": True, "sent_to": req.to}
 
 
@@ -189,3 +201,144 @@ def create_tasks(req: TasksReq):
         r.raise_for_status()
         created.append(r.json()["html_url"])
     return {"created": created}
+
+
+# ---------- Голосовые команды ----------
+
+GOOGLE_SA_JSON = os.getenv("GOOGLE_SA_JSON")  # JSON-ключ сервисного аккаунта Google
+GOOGLE_OWNER_EMAIL = os.getenv("GOOGLE_OWNER_EMAIL")  # кому открыть доступ к созданному файлу
+STT_SYNC_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
+
+
+def _google_token() -> str:
+    import google.auth.transport.requests as gar
+    from google.oauth2 import service_account
+
+    import json as _json
+    creds = service_account.Credentials.from_service_account_info(
+        _json.loads(GOOGLE_SA_JSON),
+        scopes=["https://www.googleapis.com/auth/spreadsheets",
+                "https://www.googleapis.com/auth/drive"],
+    )
+    creds.refresh(gar.Request())
+    return creds.token
+
+
+def create_google_sheet(title: str, headers: list[str] | None = None) -> str:
+    token = _google_token()
+    h = {"Authorization": f"Bearer {token}"}
+    r = requests.post("https://sheets.googleapis.com/v4/spreadsheets",
+                      headers=h, json={"properties": {"title": title}}, timeout=30)
+    r.raise_for_status()
+    sheet = r.json()
+    sid, url = sheet["spreadsheetId"], sheet["spreadsheetUrl"]
+    if headers:
+        requests.put(
+            f"https://sheets.googleapis.com/v4/spreadsheets/{sid}/values/"
+            f"A1?valueInputOption=RAW",  # без имени листа = первый лист
+            headers=h, json={"values": [headers]}, timeout=30)
+    if GOOGLE_OWNER_EMAIL:  # делимся с пользователем, иначе файл виден только сервисному аккаунту
+        requests.post(
+            f"https://www.googleapis.com/drive/v3/files/{sid}/permissions",
+            headers=h,
+            json={"type": "user", "role": "writer",
+                  "emailAddress": GOOGLE_OWNER_EMAIL},
+            timeout=30)
+    return url
+
+
+def stt_sync_ogg(ogg_bytes: bytes) -> str:
+    """Быстрое распознавание коротких команд (до ~1 мин)."""
+    r = requests.post(
+        STT_SYNC_URL,
+        params={"folderId": YC_FOLDER_ID, "lang": "ru-RU", "format": "oggopus"},
+        headers=yc_headers(),
+        data=ogg_bytes,
+        timeout=60,
+    )
+    r.raise_for_status()
+    return r.json().get("result", "")
+
+
+COMMAND_PROMPT = """Ты — исполнитель голосовых команд проект-менеджера. Преобразуй команду пользователя в JSON.
+Доступные действия:
+- create_sheet: создать Google Таблицу. params: {"title": str, "headers": [str] (колонки, если названы)}
+- create_task: создать задачу в GitHub. params: {"title": str}
+- send_email: отправить письмо. params: {"to": str, "subject": str, "body": str}
+- unknown: команда непонятна или не поддерживается. params: {}
+Отвечай СТРОГО одним JSON: {"action": "...", "params": {...}} без пояснений.
+Сегодняшняя дата: {today}."""
+
+
+def llm_json(prompt: str) -> dict:
+    import json as _json
+    r = requests.post(
+        LLM_URL,
+        headers=yc_headers(),
+        json={
+            "modelUri": f"gpt://{YC_FOLDER_ID}/{LLM_MODEL}",
+            "completionOptions": {"stream": False, "temperature": 0.1,
+                                  "maxTokens": 1000},
+            "messages": [
+                {"role": "system", "text": COMMAND_PROMPT.format(
+                    today=time.strftime("%Y-%m-%d"))},
+                {"role": "user", "text": prompt},
+            ],
+        },
+        timeout=90,
+    )
+    r.raise_for_status()
+    text = r.json()["result"]["alternatives"][0]["message"]["text"]
+    return _json.loads(text.strip().strip("`").removeprefix("json").strip())
+
+
+@app.post("/command")
+async def voice_command(file: UploadFile = File(...)):
+    with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as tmp:
+        tmp.write(await file.read())
+        path = tmp.name
+    ogg = path + ".ogg"
+    try:
+        subprocess.run(["ffmpeg", "-y", "-i", path, "-ac", "1", "-ar", "48000",
+                        "-c:a", "libopus", ogg], check=True, capture_output=True)
+        with open(ogg, "rb") as f:
+            text = stt_sync_ogg(f.read())
+    finally:
+        for p in (path, ogg):
+            if os.path.exists(p):
+                os.unlink(p)
+
+    if not text:
+        return {"heard": "", "action": "unknown", "result": "Ничего не расслышал"}
+
+    try:
+        cmd = llm_json(text)
+    except Exception:
+        return {"heard": text, "action": "unknown", "result": "Не понял команду"}
+
+    action, params = cmd.get("action", "unknown"), cmd.get("params", {})
+    try:
+        if action == "create_sheet":
+            url = create_google_sheet(params.get("title", "Новая таблица"),
+                                      params.get("headers"))
+            result = f"Таблица создана: {url}"
+        elif action == "create_task":
+            repo = os.getenv("GITHUB_DEFAULT_REPO", "")
+            r = requests.post(
+                f"https://api.github.com/repos/{repo}/issues",
+                headers={"Authorization": f"Bearer {os.environ['GITHUB_TOKEN']}"},
+                json={"title": params.get("title", text)}, timeout=30)
+            r.raise_for_status()
+            result = f"Задача создана: {r.json()['html_url']}"
+        elif action == "send_email":
+            msg = MIMEText(params.get("body", ""), "plain", "utf-8")
+            msg["Subject"] = Header(params.get("subject", ""), "utf-8")
+            msg["From"] = os.environ["SMTP_USER"]
+            msg["To"] = params.get("to", "")
+            _smtp_send(msg, [params.get("to", "")])
+            result = f"Письмо отправлено на {params.get('to')}"
+        else:
+            result = "Команда не распознана. Могу: создать таблицу, создать задачу, отправить письмо."
+    except Exception as e:
+        result = f"Ошибка выполнения: {e}"
+    return {"heard": text, "action": action, "result": result}

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 
-// Адрес backend-сервера
 const String kBackendUrl = 'http://161.104.30.173:8010';
 
 void main() => runApp(const MeetingApp());
@@ -39,6 +38,7 @@ class _MeetingPageState extends State<MeetingPage> {
       receiveTimeout: const Duration(minutes: 10)));
 
   bool _recording = false;
+  bool _cmdRecording = false;
   bool _busy = false;
   String _status = 'Готов к записи';
   String? _audioPath;
@@ -70,6 +70,45 @@ class _MeetingPageState extends State<MeetingPage> {
       _segments = [];
       _summary = '';
       _status = 'Идёт запись…';
+    });
+  }
+
+  Future<void> _toggleCommand() async {
+    if (_cmdRecording) {
+      final path = await _recorder.stop();
+      setState(() {
+        _cmdRecording = false;
+        _busy = true;
+        _status = 'Выполняю команду…';
+      });
+      try {
+        final form = FormData.fromMap({
+          'file':
+              await MultipartFile.fromFile(path!, filename: 'command.m4a'),
+        });
+        final r = await _dio.post('/command', data: form);
+        setState(() => _status =
+            'Услышал: «${r.data['heard']}» → ${r.data['result']}');
+      } catch (e) {
+        setState(() => _status = 'Ошибка команды: $e');
+      } finally {
+        setState(() => _busy = false);
+      }
+      return;
+    }
+    if (!await _recorder.hasPermission()) {
+      setState(() => _status = 'Нет доступа к микрофону');
+      return;
+    }
+    final dir = await getApplicationDocumentsDirectory();
+    final path =
+        '${dir.path}/cmd_${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _recorder.start(
+        const RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000),
+        path: path);
+    setState(() {
+      _cmdRecording = true;
+      _status = 'Говорите команду… (ещё раз — стоп)';
     });
   }
 
@@ -185,6 +224,13 @@ class _MeetingPageState extends State<MeetingPage> {
                   (_busy || _recording || _audioPath == null) ? null : _process,
               icon: const Icon(Icons.psychology),
               label: const Text('Обработать'),
+            ),
+            const SizedBox(width: 16),
+            FloatingActionButton(
+              heroTag: 'cmd',
+              onPressed: (_busy || _recording) ? null : _toggleCommand,
+              backgroundColor: _cmdRecording ? Colors.red : Colors.amber,
+              child: Icon(_cmdRecording ? Icons.stop : Icons.record_voice_over),
             ),
           ]),
           const SizedBox(height: 8),
