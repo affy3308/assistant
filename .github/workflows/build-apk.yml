@@ -1,0 +1,52 @@
+name: build-apk
+on:
+  push:
+    paths:
+      - '.github/workflows/build-apk.yml'
+      - 'app/**'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Scaffold Flutter project
+        run: |
+          flutter create --org com.meetingassistant --project-name meeting_assistant build_app
+          cp app/lib/main.dart build_app/lib/main.dart
+          cp app/pubspec.yaml build_app/pubspec.yaml
+      - name: Patch AndroidManifest
+        run: |
+          python3 - << 'PY'
+          p='build_app/android/app/src/main/AndroidManifest.xml'
+          s=open(p).read()
+          s=s.replace('<application',
+          '<uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <application',1)
+          s=s.replace('android:label="meeting_assistant"',
+                      'android:label="Ассистент встреч" android:usesCleartextTraffic="true"')
+          s=s.replace('</manifest>',
+          '    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW"/>\n            <data android:scheme="https"/>\n        </intent>\n    </queries>\n</manifest>')
+          open(p,'w').write(s)
+          PY
+      - name: Build APK
+        run: |
+          cd build_app
+          flutter pub get
+          flutter build apk --release
+      - name: Rename APK
+        run: cp build_app/build/app/outputs/flutter-apk/app-release.apk АссистентВстреч.apk
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-v${{ github.run_number }}
+          name: APK Ассистент встреч v${{ github.run_number }}
+          files: АссистентВстреч.apk
