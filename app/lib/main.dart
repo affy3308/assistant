@@ -3,7 +3,9 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
+import 'package:url_launcher/url_launcher.dart';
 
+// TODO: адрес вашего сервера с backend
 const String kBackendUrl = 'http://161.104.30.173:8010';
 
 void main() => runApp(const MeetingApp());
@@ -45,6 +47,13 @@ class _MeetingPageState extends State<MeetingPage> {
   String? _recordedAt;
   List<Segment> _segments = [];
   String _summary = '';
+  String? _docUrl;
+
+  Future<void> _openLink() async {
+    final u = _docUrl;
+    if (u == null) return;
+    await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
+  }
 
   Future<void> _toggleRecord() async {
     if (_recording) {
@@ -70,6 +79,7 @@ class _MeetingPageState extends State<MeetingPage> {
       _recording = true;
       _segments = [];
       _summary = '';
+      _docUrl = null;
       _recordedAt = DateTime.now().toString().substring(0, 16);
       _status = 'Идёт запись…';
     });
@@ -89,8 +99,12 @@ class _MeetingPageState extends State<MeetingPage> {
               await MultipartFile.fromFile(path!, filename: 'command.m4a'),
         });
         final r = await _dio.post('/command', data: form);
-        setState(() => _status =
-            'Услышал: «${r.data['heard']}» → ${r.data['result']}');
+        final result = '${r.data['result']}';
+        final m = RegExp(r'https://\S+').firstMatch(result);
+        setState(() {
+          _status = 'Услышал: «${r.data['heard']}» → $result';
+          if (m != null) _docUrl = m.group(0);
+        });
       } catch (e) {
         setState(() => _status = 'Ошибка команды: $e');
       } finally {
@@ -172,7 +186,10 @@ class _MeetingPageState extends State<MeetingPage> {
         'title': 'Отчёт о встрече ${_recordedAt ?? ''}',
         'body': _summary,
       });
-      setState(() => _status = 'Документ: ${r.data['url']}');
+      setState(() {
+        _docUrl = r.data['url'];
+        _status = 'Документ готов — ссылка ниже';
+      });
     } catch (e) {
       setState(() => _status = 'Ошибка создания документа: $e');
     } finally {
@@ -257,6 +274,31 @@ class _MeetingPageState extends State<MeetingPage> {
           ]),
           const SizedBox(height: 8),
           Text(_status, style: Theme.of(context).textTheme.bodySmall),
+          if (_docUrl != null)
+            Card(
+              color: Colors.indigo.shade50,
+              child: InkWell(
+                onTap: _openLink,
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(children: [
+                    Icon(Icons.open_in_new,
+                        color: Colors.indigo.shade700, size: 20),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _docUrl!,
+                        style: TextStyle(
+                            color: Colors.indigo.shade700,
+                            decoration: TextDecoration.underline),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
           if (_busy) const LinearProgressIndicator(),
           const SizedBox(height: 8),
           if (_segments.isNotEmpty)

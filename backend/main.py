@@ -1,18 +1,24 @@
-import os, io, base64, json, time, tempfile, subprocess, smtplib, urllib.request as _urlreq
-from email.mime.text import MIMEText
+import base64
+import os
+import re
+import smtplib
+import subprocess
+import tempfile
+import time
 from email.header import Header
+from email.mime.text import MIMEText
 
 import requests
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
 app = FastAPI(title="Meeting Assistant")
 
 YC_API_KEY = os.getenv("YC_API_KEY", "")
 YC_FOLDER_ID = os.getenv("YC_FOLDER_ID", "")
-YC_LLM_MODEL = os.getenv("YC_LLM_MODEL", "yandexgpt-lite")
+LLM_MODEL = os.getenv("YC_LLM_MODEL", "yandexgpt-lite")
 SMTP_HOST = os.getenv("SMTP_HOST", "")
-SMTP_PORT = int(os.getenv("SMTP_PORT", "465"))
+SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
 SMTP_USER = os.getenv("SMTP_USER", "")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD", "")
 EMAIL_FROM = os.getenv("EMAIL_FROM", SMTP_USER)
@@ -27,27 +33,9 @@ STT_SYNC_URL = "https://stt.api.cloud.yandex.net/speech/v1/stt:recognize"
 OPERATION_URL = "https://operation.api.cloud.yandex.net/operations/"
 LLM_URL = "https://llm.api.cloud.yandex.net/foundationModels/v1/completion"
 
-SUMMARY_PROMPT = (
-    "Ты — ассистент на деловой встрече. По транскрипту встречи (спикеры помечены Speaker N) "
-    "составь отчёт СТРОГО в таком формате, на русском:\n\n"
-    "**Дата и время:** {date}\n\n"
-    "**О чём говорили:**\n"
-    "(2-4 предложения, общие черты)\n\n"
-    "**Договорились:**\n"
-    "(по пунктам: что сделать, кто отвечает, срок — если названы)\n\n"
-    "Ничего лишнего не пиши. Если договорённостей нет — так и напиши."
-)
 
-COMMAND_PROMPT = (
-    "Ты — диспетчер команд голосового ассистента проект-менеджера. "
-    "Пользователь произнёс команду. Определи действие и верни СТРОГО один JSON без пояснений:\n"
-    '{"action":"create_sheet","title":"...","content":"..."} — создать таблицу в Google (title — название, content — что должно быть в таблице)\n'
-    '{"action":"create_task","title":"...","details":"..."} — создать задачу\n'
-    '{"action":"create_slides","title":"...","content":"..."} — создать презентацию в Google\n'
-    '{"action":"send_email","to":"имя или email","subject":"...","body":"..."} — отправить письмо\n'
-    '{"action":"unknown","say":"короткий ответ пользователю"} — если команда непонятна\n'
-    "Отвечай только JSON."
-)
+def yc_headers():
+    return {"Authorization": f"Api-Key {YC_API_KEY}"}
 
 
 @app.get("/health")
@@ -56,10 +44,6 @@ def health():
 
 
 # ---------- Yandex SpeechKit v3 (async, диаризация) ----------
-
-def yc_headers():
-    return {"Authorization": f"Api-Key {YC_API_KEY}"}
-
 
 def stt_v3_start(mp3_path: str) -> str:
     with open(mp3_path, "rb") as f:
@@ -90,16 +74,14 @@ def stt_v3_wait(op_id: str, timeout_s: int = 600) -> None:
 def stt_v3_result(op_id: str) -> list:
     r = requests.get(STT_V3_RESULTS, headers=yc_headers(), params={"operationId": op_id}, timeout=120)
     r.raise_for_status()
-    # Ответ — JSONL, каждая строка: {"result": {...}}
     events = []
     for line in r.text.splitlines():
         if line.strip():
-            events.append(json.loads(line).get("result", {}))
+            events.append(__import__("json").loads(line).get("result", {}))
     return events
 
 
 def parse_segments(events: list) -> list:
-    # channelTag содержит номер спикера; finalRefinement.normalizedText — финальный текст
     raw, finals = {}, {}
     for ev in events:
         if "channelTag" in ev:
@@ -114,8 +96,9 @@ def parse_segments(events: list) -> list:
             finals[idx] = alt[0].get("text", "") if alt else ""
     if finals:
         text = " ".join(finals[k] for k in sorted(finals))
-        return [{"speaker": "Speaker 1", "text": text.strip()}]
-    return [{"speaker": f"Speaker {ch}", "text": t.strip()} for ch, t in sorted(raw.items()) if t.strip()]
+        return [{"speaker": "SPEAKER_1", "text": text.strip(), "start": 0.0}]
+    return [{"speaker": f"SPEAKER_{ch}", "text": t.strip(), "start": 0.0}
+            for ch, t in sorted(raw.items()) if t.strip()]
 
 
 def ffmpeg_convert(src: str, dst: str, args: list) -> None:
@@ -123,7 +106,7 @@ def ffmpeg_convert(src: str, dst: str, args: list) -> None:
 
 
 @app.post("/transcribe")
-def transcribe(file: UploadFile = File(...), recorded_at: str = Form("")):
+def transcribe(file: UploadFile = File(...)):
     if not (YC_API_KEY and YC_FOLDER_ID):
         raise HTTPException(500, "YC keys not configured")
     tmp_in = tmp_mp3 = None
@@ -136,49 +119,58 @@ def transcribe(file: UploadFile = File(...), recorded_at: str = Form("")):
         op_id = stt_v3_start(tmp_mp3)
         stt_v3_wait(op_id)
         segments = parse_segments(stt_v3_result(op_id))
-        full_text = "\n".join(f"{s['speaker']}: {s['text']}" for s in segments)
-        return {"segments": segments, "text": full_text, "recorded_at": recorded_at}
+        return {"segments": segments}
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(500, f"STT error: {e}")
     finally:
-        for p in (tmp_in, tmp_mp3):  # удаляем аудио с сервера сразу
+        for p in (tmp_in, tmp_mp3):
             if p and os.path.exists(p):
                 os.remove(p)
 
 
-# ---------- YandexGPT ----------
+SUMMARY_PROMPT = """Ты — ассистент проект-менеджера. Составь отчёт о встрече по транскрипту (со спикерами) СТРОГО в такой структуре:
 
-def llm(prompt: str, text: str, temperature: float = 0.3) -> str:
-    body = {
-        "modelUri": f"gpt://{YC_FOLDER_ID}/{YC_LLM_MODEL}",
-        "completionOptions": {"temperature": temperature, "maxTokens": 2000},
-        "messages": [
-            {"role": "system", "text": prompt},
-            {"role": "user", "text": text},
-        ],
-    }
-    r = requests.post(LLM_URL, headers=yc_headers(), json=body, timeout=120)
-    r.raise_for_status()
-    return r.json()["result"]["alternatives"][0]["message"]["text"]
+**Дата и время:** {date}
+**О чём говорили:** 2-4 предложения в общих чертах.
+**Договорились:** по пунктам — каждая конкретная договорённость (если названы ответственный и срок — указать). Если договорённостей не было — напиши «Не зафиксировано».
+
+Дата и время встречи уже указаны выше — скопируй их как есть, НИКОГДА не пиши «не указано».
+Пиши по-русски, кратко и по делу. Ничего не выдумывай."""
 
 
-class SummarizeIn(BaseModel):
-    text: str
-    recorded_at: str = ""
+class SummarizeReq(BaseModel):
+    transcript: str
+    recorded_at: str | None = None  # "2026-11-29 14:30" — с телефона
 
 
 @app.post("/summarize")
-def summarize(inp: SummarizeIn):
-    date = inp.recorded_at or time.strftime("%Y-%m-%d %H:%M")
-    report = llm(SUMMARY_PROMPT.format(date=date), inp.text)
-    return {"report": report, "recorded_at": date}
+def summarize(req: SummarizeReq):
+    date = req.recorded_at or time.strftime("%Y-%m-%d %H:%M")
+    r = requests.post(
+        LLM_URL,
+        headers=yc_headers(),
+        json={
+            "modelUri": f"gpt://{YC_FOLDER_ID}/{LLM_MODEL}",
+            "completionOptions": {"stream": False, "temperature": 0.3,
+                                  "maxTokens": 4000},
+            "messages": [
+                {"role": "system", "text": SUMMARY_PROMPT.format(date=date)},
+                {"role": "user", "text": req.transcript},
+            ],
+        },
+        timeout=180,
+    )
+    r.raise_for_status()
+    text = r.json()["result"]["alternatives"][0]["message"]["text"]
+    # дата — детерминированно, модель иногда пишет «не указано»
+    text = re.sub(r"\*\*Дата и время:\*\*[^\n]*",
+                  f"**Дата и время:** {date}", text, count=1)
+    return {"summary": text}
 
 
-# ---------- Email (SMTP SSL 465 / STARTTLS 587) ----------
-
-class EmailIn(BaseModel):
+class EmailReq(BaseModel):
     to: list[str]
     subject: str
     body: str
@@ -197,15 +189,15 @@ def _smtp_send(msg: MIMEText, to: list[str]) -> None:
 
 
 @app.post("/email")
-def send_email(inp: EmailIn):
+def send_email(req: EmailReq):
     if not (SMTP_HOST and SMTP_USER and SMTP_PASSWORD):
-        raise HTTPException(500, "SMTP not configured")
-    msg = MIMEText(inp.body, "plain", "utf-8")
-    msg["Subject"] = Header(inp.subject, "utf-8")
+        raise HTTPException(500, "SMTP не настроен")
+    msg = MIMEText(req.body, "plain", "utf-8")
+    msg["Subject"] = Header(req.subject, "utf-8")
     msg["From"] = EMAIL_FROM
-    msg["To"] = ", ".join(inp.to)
+    msg["To"] = ", ".join(req.to)
     try:
-        _smtp_send(msg, inp.to)
+        _smtp_send(msg, req.to)
         return {"ok": True}
     except Exception as e:
         raise HTTPException(500, f"SMTP error: {e}")
@@ -213,8 +205,7 @@ def send_email(inp: EmailIn):
 
 # ---------- Задачи в GitHub Issues ----------
 
-class TaskIn(BaseModel):
-    repo: str = ""
+class TaskReq(BaseModel):
     title: str
     details: str = ""
 
@@ -229,12 +220,10 @@ def create_github_issue(repo: str, title: str, body: str) -> str:
 
 
 @app.post("/tasks/github")
-def task_github(inp: TaskIn):
-    repo = inp.repo or GITHUB_DEFAULT_REPO
-    if not (GITHUB_TOKEN and repo):
-        raise HTTPException(500, "GitHub not configured")
-    url = create_github_issue(repo, inp.title, inp.details)
-    return {"ok": True, "url": url}
+def task_github(req: TaskReq):
+    if not (GITHUB_TOKEN and GITHUB_DEFAULT_REPO):
+        raise HTTPException(500, "GitHub не настроен")
+    return {"url": create_github_issue(GITHUB_DEFAULT_REPO, req.title, req.details)}
 
 
 # ---------- Google (OAuth личного аккаунта / fallback: сервисный аккаунт) ----------
@@ -242,6 +231,7 @@ def task_github(inp: TaskIn):
 GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID")
 GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET")
 GOOGLE_REFRESH_TOKEN = os.getenv("GOOGLE_REFRESH_TOKEN")
+
 
 def _google_token() -> str:
     if GOOGLE_REFRESH_TOKEN:  # OAuth личного аккаунта — файлы в Диске пользователя
@@ -255,7 +245,7 @@ def _google_token() -> str:
     # fallback: сервисный аккаунт (нет квоты Диска — создание файлов не сработает)
     import google.auth.transport.requests as ga_requests
     from google.oauth2 import service_account
-    info = _json.load(open(GOOGLE_SA_JSON)) if os.path.exists(GOOGLE_SA_JSON) else _json.loads(GOOGLE_SA_JSON)
+    info = __import__("json").load(open(GOOGLE_SA_JSON)) if os.path.exists(GOOGLE_SA_JSON) else __import__("json").loads(GOOGLE_SA_JSON)
     creds = service_account.Credentials.from_service_account_info(info, scopes=[
         "https://www.googleapis.com/auth/drive",
         "https://www.googleapis.com/auth/documents",
@@ -266,11 +256,10 @@ def _google_token() -> str:
     return creds.token
 
 
-import json as _json
-
-
 def _drive_create_convert(name: str, text: str, target_mime: str) -> str:
     """Создание файла через Drive API: загрузка текста с конвертацией в Google-формат."""
+    import json as _json
+    import urllib.request as _urlreq
     token = _google_token()
     boundary = "meeting_assistant_boundary"
     meta = _json.dumps({"name": name, "mimeType": target_mime})
@@ -292,43 +281,58 @@ def _drive_create_convert(name: str, text: str, target_mime: str) -> str:
 
 def create_google_doc(title: str, text: str) -> str:
     file_id = _drive_create_convert(title, text, "application/vnd.google-apps.document")
-    return f"https://docs.google.com/document/d/{file_id}/edit"
+    return f"https://docs.google.com/document/d/{file_id}"
 
 
 def create_google_sheet(title: str, text: str) -> str:
     file_id = _drive_create_convert(title, text, "application/vnd.google-apps.spreadsheet")
-    return f"https://docs.google.com/spreadsheets/d/{file_id}/edit"
+    return f"https://docs.google.com/spreadsheets/d/{file_id}"
 
 
 def create_google_slides(title: str, text: str) -> str:
     file_id = _drive_create_convert(title, text, "application/vnd.google-apps.presentation")
-    return f"https://docs.google.com/presentation/d/{file_id}/edit"
+    return f"https://docs.google.com/presentation/d/{file_id}"
 
 
-class ReportIn(BaseModel):
+class ReportReq(BaseModel):
     title: str
-    text: str
+    body: str
 
 
 @app.post("/report")
-def make_report(inp: ReportIn):
+def make_report(req: ReportReq):
     try:
-        url = create_google_doc(inp.title, inp.text)
-        return {"ok": True, "url": url}
+        return {"url": create_google_doc(req.title, req.body)}
     except Exception as e:
         raise HTTPException(500, f"Google error: {e}")
 
 
+class SlidesReq(BaseModel):
+    title: str
+    body: str = ""
+
+
 @app.post("/slides")
-def make_slides(inp: ReportIn):
+def make_slides(req: SlidesReq):
     try:
-        url = create_google_slides(inp.title, inp.text)
-        return {"ok": True, "url": url}
+        return {"url": create_google_slides(req.title, req.body or req.title)}
     except Exception as e:
         raise HTTPException(500, f"Google error: {e}")
 
 
 # ---------- Голосовые команды ----------
+
+COMMAND_PROMPT = (
+    "Ты — диспетчер команд голосового ассистента проект-менеджера. "
+    "Пользователь произнёс команду. Определи действие и верни СТРОГО один JSON без пояснений:\n"
+    '{"action":"create_sheet","title":"...","content":"..."} — создать таблицу в Google (title — название, content — что должно быть в таблице)\n'
+    '{"action":"create_task","title":"...","details":"..."} — создать задачу\n'
+    '{"action":"create_slides","title":"...","content":"..."} — создать презентацию в Google\n'
+    '{"action":"send_email","to":"имя или email","subject":"...","body":"..."} — отправить письмо\n'
+    '{"action":"unknown","say":"короткий ответ пользователю"} — если команда непонятна\n'
+    "Отвечай только JSON."
+)
+
 
 @app.post("/command")
 def voice_command(file: UploadFile = File(...)):
@@ -349,12 +353,12 @@ def voice_command(file: UploadFile = File(...)):
             params={"folderId": YC_FOLDER_ID, "lang": "ru-RU", "format": "oggopus"},
             data=ogg, timeout=60)
         r.raise_for_status()
-        said = r.json().get("result", "")
-        if not said:
-            return {"say": "Не расслышал команду", "action": "unknown"}
-        raw = llm(COMMAND_PROMPT, said, temperature=0.1)
-        cmd = _json.loads(raw.strip().strip("`").removeprefix("json").strip())
-        return execute_command(cmd, said)
+        heard = r.json().get("result", "")
+        if not heard:
+            return {"heard": "", "result": "Не расслышал команду"}
+        raw = llm_json(COMMAND_PROMPT, heard)
+        result = execute_command(raw, heard)
+        return {"heard": heard, "result": result}
     except HTTPException:
         raise
     except Exception as e:
@@ -365,28 +369,49 @@ def voice_command(file: UploadFile = File(...)):
                 os.remove(p)
 
 
-def execute_command(cmd: dict, said: str) -> dict:
+def llm_json(prompt: str, text: str) -> dict:
+    r = requests.post(
+        LLM_URL,
+        headers=yc_headers(),
+        json={
+            "modelUri": f"gpt://{YC_FOLDER_ID}/{LLM_MODEL}",
+            "completionOptions": {"stream": False, "temperature": 0.1,
+                                  "maxTokens": 1000},
+            "messages": [
+                {"role": "system", "text": prompt},
+                {"role": "user", "text": text},
+            ],
+        },
+        timeout=120,
+    )
+    r.raise_for_status()
+    import json as _json
+    raw = r.json()["result"]["alternatives"][0]["message"]["text"]
+    return _json.loads(raw.strip().strip("`").removeprefix("json").strip())
+
+
+def execute_command(cmd: dict, said: str) -> str:
     action = cmd.get("action", "unknown")
     try:
         if action == "create_sheet":
             url = create_google_sheet(cmd.get("title", "Таблица"), cmd.get("content", said))
-            return {"say": f"Таблица создана: {url}", "action": action, "url": url}
+            return f"Таблица создана: {url}"
         if action == "create_slides":
             url = create_google_slides(cmd.get("title", "Презентация"), cmd.get("content", said))
-            return {"say": f"Презентация создана: {url}", "action": action, "url": url}
+            return f"Презентация создана: {url}"
         if action == "create_task":
             url = create_github_issue(GITHUB_DEFAULT_REPO, cmd.get("title", said), cmd.get("details", ""))
-            return {"say": f"Задача создана: {url}", "action": action, "url": url}
+            return f"Задача создана: {url}"
         if action == "send_email":
             to = cmd.get("to", "")
             if "@" not in to:
-                return {"say": "Уточните email получателя", "action": "unknown"}
+                return "Уточните email получателя"
             msg = MIMEText(cmd.get("body", ""), "plain", "utf-8")
             msg["Subject"] = Header(cmd.get("subject", "Без темы"), "utf-8")
             msg["From"] = EMAIL_FROM
             msg["To"] = to
             _smtp_send(msg, [to])
-            return {"say": "Письмо отправлено", "action": action}
+            return "Письмо отправлено"
     except Exception as e:
-        return {"say": f"Ошибка: {e}", "action": action}
-    return {"say": cmd.get("say", "Команда непонятна"), "action": "unknown"}
+        return f"Ошибка: {e}"
+    return cmd.get("say", "Команда непонятна")

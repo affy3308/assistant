@@ -1,7 +1,7 @@
 name: meeting_assistant
 description: Запись встреч, транскрибация со спикерами, саммари, письма.
 publish_to: "none"
-version: 0.1.0
+version: 0.2.0
 
 environment:
   sdk: ^3.5.0
@@ -12,6 +12,7 @@ dependencies:
   record: ^7.2.0
   dio: ^5.7.0
   path_provider: ^2.1.4
+  url_launcher: ^6.3.1
 
 flutter:
   uses-material-design: true
