@@ -81,6 +81,7 @@ class _MeetingPageState extends State<MeetingPage> {
     try {
       await FlutterForegroundTask.requestNotificationPermission();
       await FlutterForegroundTask.startService(
+        serviceTypes: [ForegroundServiceTypes.microphone],
         notificationTitle: 'Идёт запись встречи',
         notificationText: 'Микрофон активен. Нажмите, чтобы вернуться.',
       );
