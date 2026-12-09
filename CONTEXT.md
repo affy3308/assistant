@@ -1,6 +1,6 @@
 # Контекст проекта (обновляется раз в сутки при изменениях)
 
-> Последнее обновление: 2026-11-30 (v9 — APK собирается в GitHub Actions, фикс даты и кликабельной ссылки)
+> Последнее обновление: 2026-12-09 (v10 — фоновая запись: foreground service с типом microphone, AndroidManifest в репо, flutter_foreground_task ^11.0.3)
 > Назначение: файл для продолжения работы с любой машины. Новому чату сказать: «прочитай CONTEXT.md в репо affy3308/assistant и продолжи».
 
 ## Проект
@@ -23,7 +23,9 @@ Meeting Assistant — мобильное приложение для проек�
 
 ## Статус
 - [x] Backend: /transcribe, /summarize, /email (SSL 465 + STARTTLS 587), /tasks/github, **/command** (голосовые команды)
-- [x] Flutter: запись встречи + жёлтая кнопка голосовой команды + кликабельная ссылка на документ (url_launcher). **APK собирается в GitHub Actions** (.github/workflows/build-apk.yml → Releases). ВАЖНО: в Settings → Actions → Workflow permissions включить Read and write, иначе релиз не публикуется (403). Репозиторий публичный
+- [x] Flutter: запись встречи + жёлтая кнопка голосовой команды + кликабельная ссылка на документ (url_launcher). Текущая версия приложения: **0.3.1**. **APK собирается в GitHub Actions** (.github/workflows/build-apk.yml → Releases). ВАЖНО: в Settings → Actions → Workflow permissions включить Read and write, иначе релиз не публикуется (403). Репозиторий публичный
+- [x] Фоновая запись: добавлен foreground service с типом **microphone** (flutter_foreground_task), чтобы Android не глушил микрофон при свёрнутом приложении/погасшем экране. Манифест теперь лежит в репо (`app/AndroidManifest.xml`) и копируется в CI вместо патча; разрешения: RECORD_AUDIO, INTERNET, ACCESS_NETWORK_STATE, FOREGROUND_SERVICE, FOREGROUND_SERVICE_MICROPHONE, POST_NOTIFICATIONS, WAKE_LOCK
+- [x] Совместимость сборки: `flutter_foreground_task` поднят до **^11.0.3** (совместимость с новым Flutter/AGP), в `startService` явно передаётся `serviceTypes: [ForegroundServiceTypes.microphone]`
 - [x] Фикс даты саммари: модель писала «не указано» — решается regex-подстановкой даты в /summarize (re.sub на строку «**Дата и время:**»)
 - [x] record обновлён до 7.2.0 (5.x ломал сборку APK)
 - [x] Код в GitHub
