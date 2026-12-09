@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -8,7 +9,26 @@ import 'package:url_launcher/url_launcher.dart';
 // TODO: адрес вашего сервера с backend
 const String kBackendUrl = 'http://161.104.30.173:8010';
 
-void main() => runApp(const MeetingApp());
+void main() {
+  // foreground service, чтобы запись не прерывалась при погасшем экране
+  FlutterForegroundTask.init(
+    androidNotificationOptions: AndroidNotificationOptions(
+      channelId: 'recording_channel',
+      channelName: 'Запись встречи',
+      channelDescription: 'Показывается во время записи встречи',
+      channelImportance: NotificationChannelImportance.LOW,
+      priority: NotificationPriority.LOW,
+    ),
+    iosNotificationOptions: const IOSNotificationOptions(),
+    foregroundTaskOptions: ForegroundTaskOptions(
+      eventAction: ForegroundTaskEventAction.repeat(5000),
+      autoRunOnBoot: false,
+      allowWakeLock: true,
+      allowWifiLock: false,
+    ),
+  );
+  runApp(const MeetingApp());
+}
 
 class MeetingApp extends StatelessWidget {
   const MeetingApp({super.key});
@@ -55,9 +75,28 @@ class _MeetingPageState extends State<MeetingPage> {
     await launchUrl(Uri.parse(u), mode: LaunchMode.externalApplication);
   }
 
+  // Фоновая служба держит микрофон активным при свёрнутом приложении
+  // и погасшем экране; без неё Android глушит запись.
+  Future<void> _startFgService() async {
+    try {
+      await FlutterForegroundTask.requestNotificationPermission();
+      await FlutterForegroundTask.startService(
+        notificationTitle: 'Идёт запись встречи',
+        notificationText: 'Микрофон активен. Нажмите, чтобы вернуться.',
+      );
+    } catch (_) {/* служба не критична — запись и так пойдёт */}
+  }
+
+  Future<void> _stopFgService() async {
+    try {
+      await FlutterForegroundTask.stopService();
+    } catch (_) {}
+  }
+
   Future<void> _toggleRecord() async {
     if (_recording) {
       final path = await _recorder.stop();
+      await _stopFgService();
       setState(() {
         _recording = false;
         _audioPath = path;
@@ -72,6 +111,7 @@ class _MeetingPageState extends State<MeetingPage> {
     final dir = await getApplicationDocumentsDirectory();
     final path =
         '${dir.path}/meeting_${DateTime.now().millisecondsSinceEpoch}.m4a';
+    await _startFgService();
     await _recorder.start(
         const RecordConfig(encoder: AudioEncoder.aacLc, sampleRate: 16000),
         path: path);
