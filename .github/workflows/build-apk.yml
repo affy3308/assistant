@@ -24,19 +24,7 @@ jobs:
           flutter create --org com.meetingassistant --project-name meeting_assistant build_app
           cp app/lib/main.dart build_app/lib/main.dart
           cp app/pubspec.yaml build_app/pubspec.yaml
-      - name: Patch AndroidManifest
-        run: |
-          python3 - << 'PY'
-          p='build_app/android/app/src/main/AndroidManifest.xml'
-          s=open(p).read()
-          s=s.replace('<application',
-          '<uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    <uses-permission android:name="android.permission.INTERNET"/>\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n    <application',1)
-          s=s.replace('android:label="meeting_assistant"',
-                      'android:label="Ассистент встреч" android:usesCleartextTraffic="true"')
-          s=s.replace('</manifest>',
-          '    <queries>\n        <intent>\n            <action android:name="android.intent.action.VIEW"/>\n            <data android:scheme="https"/>\n        </intent>\n    </queries>\n</manifest>')
-          open(p,'w').write(s)
-          PY
+          cp app/AndroidManifest.xml build_app/android/app/src/main/AndroidManifest.xml
       - name: Build APK
         run: |
           cd build_app
